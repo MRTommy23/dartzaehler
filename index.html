@@ -187,7 +187,7 @@ select,textarea,input[type=text]{background:var(--bg);border:1px solid var(--lin
         <label>Pfeilspitze zeigt<select id="tip"><option value="auto">automatisch</option><option value="down">nach unten</option><option value="up">nach oben</option><option value="left">nach links</option><option value="right">nach rechts</option></select></label>
         <label>Kamera<select id="camSel"><option value="">Rückkamera / Standard</option></select></label>
       </div>
-      <p class="hint">Kamera fest montieren (Stativ), ca. 1–2 m vor der Scheibe, leicht seitlich oder von unten. Einmal kalibrieren: vier Punkte auf der Außenkante des Doppel-Rings antippen. Danach wird jeder neue Pfeil per Bildvergleich erkannt. Falsch erkannt? „Rückgängig“ und im Kamerabild auf die richtige Stelle tippen. Werden Pfeile übersehen, den Regler „Empfindlichkeit“ nach links schieben; zählt die App Dinge, die keine Pfeile sind, nach rechts. Mit „Erkennung anzeigen“ siehst du gelb, was die App als Veränderung erkennt.</p>
+      <p class="hint">Kamera fest montieren, am besten etwas unterhalb oder seitlich der Scheibe, so dass die ganze Scheibe im Bild ist. Nicht genau frontal auf Höhe der Scheibe: dann zeigen die Pfeile direkt auf die Kamera. Einmal kalibrieren: vier Punkte auf der Außenkante des Doppel-Rings antippen. Danach wird jeder neue Pfeil per Bildvergleich erkannt. Falsch erkannt? „Rückgängig“ und im Kamerabild auf die richtige Stelle tippen. Werden Pfeile übersehen, den Regler „Empfindlichkeit“ nach links schieben; zählt die App Dinge, die keine Pfeile sind, nach rechts. Mit „Erkennung anzeigen“ siehst du gelb, was die App als Veränderung erkennt.</p>
     </div>
 
     <div class="keys" id="keys"></div>
@@ -648,7 +648,7 @@ const Cam=(()=>{
   const TARGET=[[0,-170],[170,0],[0,170],[-170,0]];
   const STEPS=['oben über der 20','rechts an der 6','unten unter der 3','links an der 11'];
   let src=null,stream=null,W=320,H=240,ref=null,prev=null,mask=null,maskN=0,Hib=null,Hbi=null,timer=null;
-  let emptyRef=null,onBoard=0,cal=store.get('dz.cal')||{pts:[]},step=-1,state='idle',stable=0,moved=false,big=0,lastTip=null,dbgMask=null,isPhoto=false;
+  let goneMask=null,emptyRef=null,onBoard=0,cal=store.get('dz.cal')||{pts:[]},step=-1,state='idle',stable=0,moved=false,big=0,lastTip=null,dbgMask=null,isPhoto=false;
   const msg=t=>$('camMsg').textContent=t;
 
   function solve(A,b){const n=b.length;for(let i=0;i<n;i++){let mx=i;for(let r=i+1;r<n;r++)if(Math.abs(A[r][i])>Math.abs(A[mx][i]))mx=r;[A[i],A[mx]]=[A[mx],A[i]];[b[i],b[mx]]=[b[mx],b[i]];for(let r=i+1;r<n;r++){const f=A[r][i]/A[i][i];for(let c=i;c<n;c++)A[r][c]-=f*A[i][c];b[r]-=f*b[i]}}const x=Array(n).fill(0);for(let i=n-1;i>=0;i--){let s=b[i];for(let c=i+1;c<n;c++)s-=A[i][c]*x[c];x[i]=s/A[i][i]}return x}
@@ -657,13 +657,13 @@ const Cam=(()=>{
 
   function setupCal(){
     if(cal.pts.length!==4){Hib=Hbi=null;return}
-    Hib=homog(cal.pts,TARGET);Hbi=homog(TARGET,cal.pts);buildMask();
+    Hib=homog(cal.pts,TARGET);Hbi=homog(TARGET,cal.pts);vp=null;buildMask();
   }
   function buildMask(){
     if(!Hib)return;mask=new Uint8Array(W*H);maskN=0;
     for(let y=0;y<H;y++)for(let x=0;x<W;x++){const[bx,by]=ap(Hib,(x+.5)/W,(y+.5)/H);if(Math.hypot(bx,by)<=230){mask[y*W+x]=1;maskN++}}
   }
-  const PW=480;
+  const PW=640;
   function blur3(a,w,h){
     const t=new Uint8Array(a.length),o=new Uint8Array(a.length);
     for(let y=0;y<h;y++)for(let x=0;x<w;x++)for(let c=0;c<3;c++){const l=x?x-1:x,r=x<w-1?x+1:x,b=y*w;t[(b+x)*3+c]=(a[(b+l)*3+c]+a[(b+x)*3+c]+a[(b+r)*3+c])/3}
@@ -690,11 +690,14 @@ const Cam=(()=>{
       if(s<best){best=s;sx=dx;sy=dy}}
     return{gn,sx,sy};
   }
+  /* Abstand eines Pixels zum Wertebereich seiner 3x3-Nachbarn im Referenzbild: so stören
+     Kanten nicht, die durch Wackeln um Bruchteile eines Pixels verschoben sind */
   function dv(P,r,i){
-    const x=i%W,y=(i/W)|0,j=i*3,g=P.gn;let m=255;
-    for(let oy=-1;oy<=1;oy++){const yy=y+P.sy+oy;if(yy<0||yy>=H)continue;
-      for(let ox=-1;ox<=1;ox++){const xx=x+P.sx+ox;if(xx<0||xx>=W)continue;const k=(yy*W+xx)*3;
-        const d=Math.max(Math.abs(g[j]-r[k]),Math.abs(g[j+1]-r[k+1]),Math.abs(g[j+2]-r[k+2]));if(d<m)m=d}}
+    const x=i%W,y=(i/W)|0,j=i*3,g=P.gn;let m=0;
+    for(let c=0;c<3;c++){let lo=255,hi=0;
+      for(let oy=-1;oy<=1;oy++){const yy=y+P.sy+oy;if(yy<0||yy>=H)continue;
+        for(let ox=-1;ox<=1;ox++){const xx=x+P.sx+ox;if(xx<0||xx>=W)continue;const v=r[(yy*W+xx)*3+c];if(v<lo)lo=v;if(v>hi)hi=v}}
+      const q=g[j+c],d=q>hi?q-hi:q<lo?lo-q:0;if(d>m)m=d}
     return m;
   }
   function countDiff(a,b){
@@ -704,7 +707,7 @@ const Cam=(()=>{
     return n;
   }
   let lastT=0;
-  function analyze(g,r){
+  function analyze(g,r,e){
     const P=prep(g,r),D=new Uint8Array(W*H),hist=new Uint32Array(256);let cnt=0;
     for(let i=0;i<W*H;i++)if(mask[i]){const v=dv(P,r,i);D[i]=v;hist[v]++;cnt++}
     let acc=0,med=0;for(;med<256;med++){acc+=hist[med];if(acc>=cnt*.6)break}
@@ -713,6 +716,12 @@ const Cam=(()=>{
     for(let i=0;i<W*H;i++)if(D[i]>t){bin[i]=1;n++}
     const cl=new Uint8Array(W*H);
     for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;if(!bin[i])continue;const c=bin[i-1]+bin[i+1]+bin[i-W]+bin[i+W]+bin[i-W-1]+bin[i-W+1]+bin[i+W-1]+bin[i+W+1];if(c>=3)cl[i]=1}
+    /* schwache Pixel, die an starke grenzen, dazunehmen (dunkle Schäfte auf schwarzen Feldern) */
+    const lo=Math.max(8,t*.45);let grow=true,it=0;
+    while(grow&&it++<6){grow=false;for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;if(cl[i]||D[i]<=lo)continue;if(cl[i-1]||cl[i+1]||cl[i-W]||cl[i+W]){cl[i]=1;grow=true}}}
+    /* Was wieder aussieht wie die leere Scheibe, ist verschwunden, nicht neu */
+    let gone=0;
+    goneMask=null;if(e&&e!==r){const PE=prep(g,e);goneMask=new Uint8Array(W*H);for(let i=0;i<W*H;i++)if(cl[i]&&dv(PE,e,i)<=t){cl[i]=0;goneMask[i]=1;gone++}}
     dbgMask=cl;
     const seen=new Uint8Array(W*H),comps=[];
     for(let i=0;i<cl.length;i++){if(!cl[i]||seen[i])continue;const st=[i],comp=[];seen[i]=1;
@@ -721,12 +730,40 @@ const Cam=(()=>{
       if(comp.length>=4)comps.push(comp)}
     comps.sort((a,b)=>b.length-a.length);
     let blob=comps[0]||[];
-    if(blob.length){ /* Teile desselben Pfeils (Spitze, Schaft, Flight) zusammenfassen */
-      let x0=1e9,y0=1e9,x1=-1,y1=-1;for(const k of blob){const x=k%W,y=(k/W)|0;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
-      const m=Math.round(W*.06);blob=blob.slice();
-      for(const c of comps.slice(1))if(c.some(k=>{const x=k%W,y=(k/W)|0;return x>=x0-m&&x<=x1+m&&y>=y0-m&&y<=y1+m}))blob.push(...c);
+    if(blob.length){ /* Teile desselben Pfeils (Spitze, Schaft, Flight) zusammenfassen, auch über Lücken */
+      let x0=1e9,y0=1e9,x1=-1,y1=-1;
+      const box=c=>{for(const k of c){const x=k%W,y=(k/W)|0;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}};
+      box(blob);blob=blob.slice();const m=Math.round(W*.05),rest=comps.slice(1);let added=true;
+      while(added){added=false;for(let q=0;q<rest.length;q++){const c=rest[q];if(!c)continue;
+        if(c.some(k=>{const x=k%W,y=(k/W)|0;return x>=x0-m&&x<=x1+m&&y>=y0-m&&y<=y1+m})){blob.push(...c);box(c);rest[q]=null;added=true}}}
     }
-    return{n,blob,P};
+    let kept=0;for(let i=0;i<W*H;i++)kept+=cl[i];
+    return{n,blob,P,gone,kept};
+  }
+  let vp=null;
+  /* Fluchtpunkt der Pfeilrichtung: Pfeile stehen etwa senkrecht aus der Scheibe, die Flight meist etwas höher
+     als die Spitze (ca. 15°). Aus der Kalibrierung (Homographie) lassen sich Brennweite und Lage der Kamera
+     schätzen; damit ergibt sich, in welche Richtung die Flights im Bild zeigen. Die Spitze ist das Ende des
+     Pfeils, das näher an diesem Punkt liegt. */
+  function vanish(){
+    if(vp&&vp.W===W&&vp.H===H)return vp.p;
+    const cx=W/2,cy=H/2;let p=[cx,cy+.22*W];
+    try{
+      const h=Hbi,X=[h[0]*W,h[1]*W,h[2]*W],Y=[h[3]*H,h[4]*H,h[5]*H],Z=[h[6],h[7],1];
+      for(let k=0;k<3;k++){X[k]-=cx*Z[k];Y[k]-=cy*Z[k]}
+      const a=[X[0],Y[0],Z[0]],b=[X[1],Y[1],Z[1]];
+      let f2=-(a[0]*b[0]+a[1]*b[1])/(a[2]*b[2]);
+      const f3=(a[0]**2+a[1]**2-b[0]**2-b[1]**2)/(b[2]**2-a[2]**2);
+      if(!(f2>0&&isFinite(f2)))f2=f3;
+      let f=f2>0&&isFinite(f2)?Math.sqrt(f2):0;
+      if(!(f>W*.4&&f<W*4))f=W*.85;
+      const n=v=>{const l=Math.hypot(...v);return v.map(q=>q/l)};
+      const r1=n([a[0]/f,a[1]/f,a[2]]),r2=n([b[0]/f,b[1]/f,b[2]]);
+      const r3=[r1[1]*r2[2]-r1[2]*r2[1],r1[2]*r2[0]-r1[0]*r2[2],r1[0]*r2[1]-r1[1]*r2[0]];
+      const d=[0,1,2].map(k=>-.27*r2[k]-r3[k]);
+      if(Math.abs(d[2])>1e-6){const q=[f*d[0]/d[2]+cx,f*d[1]/d[2]+cy];if(isFinite(q[0])&&isFinite(q[1]))p=q}
+    }catch(e){}
+    vp={W,H,p};return p;
   }
   function tipOf(blob){
     const xs=blob.map(k=>k%W),ys=blob.map(k=>(k/W)|0),N=blob.length;
@@ -737,25 +774,25 @@ const Cam=(()=>{
     let lo=Infinity,hi=-Infinity;for(const v of t){if(v<lo)lo=v;if(v>hi)hi=v}const L=hi-lo;
     if(L<4)return[(mx+.5)/W,(my+.5)/H];
     let atLo;const mode=$('tip').value;
-    if(mode==='auto'){ /* schmaleres Ende = Spitze: Breite quer zur Pfeilachse messen */
-      const width=(a,b)=>{let mn=Infinity,mx2=-Infinity,c=0;for(let i=0;i<N;i++)if(t[i]>=a&&t[i]<=b){if(s[i]<mn)mn=s[i];if(s[i]>mx2)mx2=s[i];c++}return c?mx2-mn+c/Math.max(1,b-a)*.5:0};
-      atLo=width(lo,lo+L*.25)<width(hi-L*.25,hi);
+    if(mode==='auto'){
+      /* Der Pfeil ragt zur Kamera hin aus der Scheibe. Im Bild liegt die Flight deshalb weiter weg vom
+         Fluchtpunkt der Scheiben-Normalen (bei frontaler Kamera: Bildmitte), die Spitze näher dran. */
+      const v=vanish(),pl=[mx+lo*ux,my+lo*uy],ph=[mx+hi*ux,my+hi*uy];
+      atLo=Math.hypot(pl[0]-v[0],pl[1]-v[1])<Math.hypot(ph[0]-v[0],ph[1]-v[1]);
     }
     else{const ex=lo*ux,ey=lo*uy,fx=hi*ux,fy=hi*uy;atLo=mode==='down'?ey>fy:mode==='up'?ey<fy:mode==='left'?ex<fx:ex>fx}
     const end=atLo?lo:hi,dir=atLo?-1:1;let sx=0,sy=0,c=0;
     for(let i=0;i<N;i++)if(Math.abs(t[i]-end)<=1.5){sx+=xs[i];sy+=ys[i];c++}
     /* Spitze sitzt am äußersten Ende; Weichzeichner und Rauschfilter kürzen sie um gut 1 px */
-    return[(sx/c+dir*ux*1.5+.5)/W,(sy/c+dir*uy*1.5+.5)/H];
+    return[(sx/c+dir*ux*.2+.5)/W,(sy/c+dir*uy*.2+.5)/H];
   }
   function detect(g){
-    const a=analyze(g,ref),minA=Math.max(20,maskN*.0005);
-    if(a.blob.length<minA){ref=g;if(!onBoard)emptyRef=g;big=0;return'none'}
+    const t0=performance.now(),a=analyze(g,ref,onBoard?emptyRef:null),minA=Math.max(20,maskN*.0005);
+    window.dzDebug={ms:Math.round(performance.now()-t0),n:a.n,blob:a.blob.length,gone:a.gone,kept:a.kept,t:lastT,vp:vanish()};
     if(a.n>maskN*.12){if(++big>=3){ref=g;if(!onBoard)emptyRef=g;big=0;msg('Bild hat sich stark verändert – neue Referenz gesetzt.')}else msg('Große Änderung im Bild (Hand oder Licht?) – warte …');return'big'}
     big=0;
-    if(emptyRef&&onBoard){
-      const P=prep(g,emptyRef);let c=0;for(const k of a.blob)if(dv(P,emptyRef,k)>lastT)c++;
-      if(c/a.blob.length<.35){ref=emptyRef=g;onBoard=0;lastTip=null;state='idle';msg('Pfeile gezogen erkannt – bereit für den nächsten Wurf.');dartsPulled();return'removed'}
-    }
+    if(onBoard&&a.gone>=minA&&a.blob.length<minA){ref=emptyRef=g;onBoard=0;lastTip=null;state='idle';msg('Pfeile gezogen erkannt – bereit für den nächsten Wurf.');dartsPulled();return'removed'}
+    if(a.blob.length<minA){ref=g;if(!onBoard)emptyRef=g;return'none'}
     const tp=tipOf(a.blob),[bx,by]=ap(Hib,tp[0],tp[1]),s=scoreAt(bx,by);
     lastTip=tp;ref=g;onBoard++;
     if(throwDart(s.v,s.m,s.m?[bx,by]:null))msg(`Erkannt: ${lab(s)}`);
@@ -780,7 +817,7 @@ const Cam=(()=>{
       if(sw){const w=Math.min(960,sw),h=Math.round(w*sh/sw);if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}cx.drawImage(src,0,0,w,h)}
     }else{cx.fillStyle='#000';cx.fillRect(0,0,cv.width,cv.height)}
     const w=cv.width,h=cv.height;
-    if($('dbg').checked&&dbgMask&&mask){cx.fillStyle='rgba(255,210,63,.75)';const sx=w/W,sy=h/H;for(let i=0;i<dbgMask.length;i++)if(dbgMask[i])cx.fillRect((i%W)*sx,((i/W)|0)*sy,sx,sy)}
+    if($('dbg').checked&&dbgMask&&mask){cx.fillStyle='rgba(255,210,63,.75)';const sx=w/W,sy=h/H;for(let i=0;i<dbgMask.length;i++)if(dbgMask[i])cx.fillRect((i%W)*sx,((i/W)|0)*sy,sx,sy);if(goneMask){cx.fillStyle='rgba(60,140,255,.6)';for(let i=0;i<goneMask.length;i++)if(goneMask[i])cx.fillRect((i%W)*sx,((i/W)|0)*sy,sx,sy)}}
     if(Hbi&&step<0){
       cx.strokeStyle='rgba(120,200,255,.9)';cx.lineWidth=Math.max(1.5,w/400);
       for(const r of[R.ob,R.ti,R.to,R.di,R.do]){cx.beginPath();for(let a=0;a<=360;a+=6){const t=a*Math.PI/180,[u,v]=ap(Hbi,r*Math.sin(t),-r*Math.cos(t));a?cx.lineTo(u*w,v*h):cx.moveTo(u*w,v*h)}cx.stroke()}
