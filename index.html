@@ -187,7 +187,7 @@ select,textarea,input[type=text]{background:var(--bg);border:1px solid var(--lin
         <label>Pfeilspitze zeigt<select id="tip"><option value="auto">automatisch</option><option value="down">nach unten</option><option value="up">nach oben</option><option value="left">nach links</option><option value="right">nach rechts</option></select></label>
         <label>Kamera<select id="camSel"><option value="">Rückkamera / Standard</option></select></label>
       </div>
-      <p class="hint">Kamera fest montieren (Stativ), ca. 1–2 m vor der Scheibe, leicht seitlich oder von unten. Einmal kalibrieren: vier Punkte auf der Außenkante des Doppel-Rings antippen. Danach wird jeder neue Pfeil per Bildvergleich erkannt. Falsch erkannt? „Rückgängig“ und im Kamerabild auf die richtige Stelle tippen.</p>
+      <p class="hint">Kamera fest montieren (Stativ), ca. 1–2 m vor der Scheibe, leicht seitlich oder von unten. Einmal kalibrieren: vier Punkte auf der Außenkante des Doppel-Rings antippen. Danach wird jeder neue Pfeil per Bildvergleich erkannt. Falsch erkannt? „Rückgängig“ und im Kamerabild auf die richtige Stelle tippen. Werden Pfeile übersehen, den Regler „Empfindlichkeit“ nach links schieben; zählt die App Dinge, die keine Pfeile sind, nach rechts. Mit „Erkennung anzeigen“ siehst du gelb, was die App als Veränderung erkennt.</p>
     </div>
 
     <div class="keys" id="keys"></div>
@@ -663,49 +663,97 @@ const Cam=(()=>{
     if(!Hib)return;mask=new Uint8Array(W*H);maskN=0;
     for(let y=0;y<H;y++)for(let x=0;x<W;x++){const[bx,by]=ap(Hib,(x+.5)/W,(y+.5)/H);if(Math.hypot(bx,by)<=230){mask[y*W+x]=1;maskN++}}
   }
+  const PW=480;
+  function blur3(a,w,h){
+    const t=new Uint8Array(a.length),o=new Uint8Array(a.length);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++)for(let c=0;c<3;c++){const l=x?x-1:x,r=x<w-1?x+1:x,b=y*w;t[(b+x)*3+c]=(a[(b+l)*3+c]+a[(b+x)*3+c]+a[(b+r)*3+c])/3}
+    for(let y=0;y<h;y++){const u=y?y-1:y,d=y<h-1?y+1:y;for(let x=0;x<w;x++)for(let c=0;c<3;c++)o[(y*w+x)*3+c]=(t[(u*w+x)*3+c]+t[(y*w+x)*3+c]+t[(d*w+x)*3+c])/3}
+    return o;
+  }
   function grab(){
     const sw=src.videoWidth||src.width,sh=src.videoHeight||src.height;if(!sw)return null;
-    const nh=Math.round(320*sh/sw);if(nh!==H||pc.width!==320){W=320;H=nh;pc.width=W;pc.height=H;buildMask();ref=prev=null}
+    const nh=Math.round(PW*sh/sw);if(nh!==H||pc.width!==PW){W=PW;H=nh;pc.width=W;pc.height=H;buildMask();ref=prev=emptyRef=null}
     px.drawImage(src,0,0,W,H);const d=px.getImageData(0,0,W,H).data,g=new Uint8Array(W*H*3);
-    for(let i=0,j=0;i<W*H;i++,j+=4){g[i*3]=d[j];g[i*3+1]=d[j+1];g[i*3+2]=d[j+2]}return g;
+    for(let i=0,j=0;i<W*H;i++,j+=4){g[i*3]=d[j];g[i*3+1]=d[j+1];g[i*3+2]=d[j+2]}
+    return blur3(g,W,H);
   }
   const sens=()=>+$('sens').value;
-  const df=(a,b,i)=>{const j=i*3;return Math.max(Math.abs(a[j]-b[j]),Math.abs(a[j+1]-b[j+1]),Math.abs(a[j+2]-b[j+2]))};
-  function countDiff(a,b){let n=0;const t=sens();for(let i=0;i<W*H;i++)if(mask[i]&&df(a,b,i)>t)n++;return n}
+  /* Helligkeit angleichen (Autobelichtung) und kleines Wackeln ausgleichen */
+  function prep(g,r){
+    const sg=[1,1,1],sr=[1,1,1];
+    for(let i=0;i<W*H;i+=3)if(mask[i])for(let c=0;c<3;c++){sg[c]+=g[i*3+c];sr[c]+=r[i*3+c]}
+    const gain=sg.map((v,c)=>Math.min(1.8,Math.max(.55,sr[c]/v)));
+    const gn=new Uint8ClampedArray(g.length);for(let i=0;i<g.length;i++)gn[i]=g[i]*gain[i%3];
+    let best=1e18,sx=0,sy=0;
+    for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++){let s=0;
+      for(let y=4;y<H-4;y+=4)for(let x=4;x<W-4;x+=4){const i=y*W+x;if(!mask[i])continue;const j=i*3,k=((y+dy)*W+x+dx)*3;s+=Math.abs(gn[j]-r[k])+Math.abs(gn[j+1]-r[k+1])+Math.abs(gn[j+2]-r[k+2])}
+      if(s<best){best=s;sx=dx;sy=dy}}
+    return{gn,sx,sy};
+  }
+  function dv(P,r,i){
+    const x=i%W,y=(i/W)|0,j=i*3,g=P.gn;let m=255;
+    for(let oy=-1;oy<=1;oy++){const yy=y+P.sy+oy;if(yy<0||yy>=H)continue;
+      for(let ox=-1;ox<=1;ox++){const xx=x+P.sx+ox;if(xx<0||xx>=W)continue;const k=(yy*W+xx)*3;
+        const d=Math.max(Math.abs(g[j]-r[k]),Math.abs(g[j+1]-r[k+1]),Math.abs(g[j+2]-r[k+2]));if(d<m)m=d}}
+    return m;
+  }
+  function countDiff(a,b){
+    let sa=1,sb=1;for(let i=0;i<W*H;i+=5)if(mask[i]){const j=i*3;sa+=a[j]+a[j+1]+a[j+2];sb+=b[j]+b[j+1]+b[j+2]}
+    const k=sb/sa,t=sens()*1.2;let n=0;
+    for(let i=0;i<W*H;i+=2)if(mask[i]){const j=i*3;if(Math.max(Math.abs(a[j]*k-b[j]),Math.abs(a[j+1]*k-b[j+1]),Math.abs(a[j+2]*k-b[j+2]))>t)n+=2}
+    return n;
+  }
+  let lastT=0;
   function analyze(g,r){
-    const t=sens(),bin=new Uint8Array(W*H);let n=0;
-    for(let i=0;i<bin.length;i++)if(mask[i]&&df(g,r,i)>t){bin[i]=1;n++}
+    const P=prep(g,r),D=new Uint8Array(W*H),hist=new Uint32Array(256);let cnt=0;
+    for(let i=0;i<W*H;i++)if(mask[i]){const v=dv(P,r,i);D[i]=v;hist[v]++;cnt++}
+    let acc=0,med=0;for(;med<256;med++){acc+=hist[med];if(acc>=cnt*.6)break}
+    const t=Math.max(sens(),med*3+6);lastT=t;
+    const bin=new Uint8Array(W*H);let n=0;
+    for(let i=0;i<W*H;i++)if(D[i]>t){bin[i]=1;n++}
     const cl=new Uint8Array(W*H);
-    for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;if(!bin[i])continue;const c=bin[i-1]+bin[i+1]+bin[i-W]+bin[i+W]+bin[i-W-1]+bin[i-W+1]+bin[i+W-1]+bin[i+W+1];if(c>=2)cl[i]=1}
+    for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;if(!bin[i])continue;const c=bin[i-1]+bin[i+1]+bin[i-W]+bin[i+W]+bin[i-W-1]+bin[i-W+1]+bin[i+W-1]+bin[i+W+1];if(c>=3)cl[i]=1}
     dbgMask=cl;
-    const seen=new Uint8Array(W*H);let best=[];
+    const seen=new Uint8Array(W*H),comps=[];
     for(let i=0;i<cl.length;i++){if(!cl[i]||seen[i])continue;const st=[i],comp=[];seen[i]=1;
       while(st.length){const k=st.pop();comp.push(k);const x=k%W,y=(k/W)|0;
         for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=W||yy>=H)continue;const q=yy*W+xx;if(cl[q]&&!seen[q]){seen[q]=1;st.push(q)}}}
-      if(comp.length>best.length)best=comp}
-    return{n,blob:best};
+      if(comp.length>=4)comps.push(comp)}
+    comps.sort((a,b)=>b.length-a.length);
+    let blob=comps[0]||[];
+    if(blob.length){ /* Teile desselben Pfeils (Spitze, Schaft, Flight) zusammenfassen */
+      let x0=1e9,y0=1e9,x1=-1,y1=-1;for(const k of blob){const x=k%W,y=(k/W)|0;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+      const m=Math.round(W*.06);blob=blob.slice();
+      for(const c of comps.slice(1))if(c.some(k=>{const x=k%W,y=(k/W)|0;return x>=x0-m&&x<=x1+m&&y>=y0-m&&y<=y1+m}))blob.push(...c);
+    }
+    return{n,blob,P};
   }
   function tipOf(blob){
     const xs=blob.map(k=>k%W),ys=blob.map(k=>(k/W)|0),N=blob.length;
     const mx=xs.reduce((a,b)=>a+b,0)/N,my=ys.reduce((a,b)=>a+b,0)/N;
     let sxx=0,syy=0,sxy=0;for(let i=0;i<N;i++){const dx=xs[i]-mx,dy=ys[i]-my;sxx+=dx*dx;syy+=dy*dy;sxy+=dx*dy}
     const th=.5*Math.atan2(2*sxy,sxx-syy),ux=Math.cos(th),uy=Math.sin(th);
-    const t=xs.map((x,i)=>(x-mx)*ux+(ys[i]-my)*uy);let lo=Math.min(...t),hi=Math.max(...t);const L=hi-lo;
+    const t=xs.map((x,i)=>(x-mx)*ux+(ys[i]-my)*uy),s=xs.map((x,i)=>-(x-mx)*uy+(ys[i]-my)*ux);
+    let lo=Infinity,hi=-Infinity;for(const v of t){if(v<lo)lo=v;if(v>hi)hi=v}const L=hi-lo;
     if(L<4)return[(mx+.5)/W,(my+.5)/H];
     let atLo;const mode=$('tip').value;
-    if(mode==='auto'){let a=0,b=0;for(const v of t){if(v<lo+L*.25)a++;else if(v>hi-L*.25)b++}atLo=a<b}
+    if(mode==='auto'){ /* schmaleres Ende = Spitze: Breite quer zur Pfeilachse messen */
+      const width=(a,b)=>{let mn=Infinity,mx2=-Infinity,c=0;for(let i=0;i<N;i++)if(t[i]>=a&&t[i]<=b){if(s[i]<mn)mn=s[i];if(s[i]>mx2)mx2=s[i];c++}return c?mx2-mn+c/Math.max(1,b-a)*.5:0};
+      atLo=width(lo,lo+L*.25)<width(hi-L*.25,hi);
+    }
     else{const ex=lo*ux,ey=lo*uy,fx=hi*ux,fy=hi*uy;atLo=mode==='down'?ey>fy:mode==='up'?ey<fy:mode==='left'?ex<fx:ex>fx}
-    const end=atLo?lo:hi;let sx=0,sy=0,c=0;
+    const end=atLo?lo:hi,dir=atLo?-1:1;let sx=0,sy=0,c=0;
     for(let i=0;i<N;i++)if(Math.abs(t[i]-end)<=1.5){sx+=xs[i];sy+=ys[i];c++}
-    return[(sx/c+.5)/W,(sy/c+.5)/H];
+    /* Spitze sitzt am äußersten Ende; Weichzeichner und Rauschfilter kürzen sie um gut 1 px */
+    return[(sx/c+dir*ux*1.5+.5)/W,(sy/c+dir*uy*1.5+.5)/H];
   }
   function detect(g){
-    const a=analyze(g,ref),minA=Math.max(12,maskN*.0006);
-    if(a.n<minA||a.blob.length<8){ref=g;if(!onBoard)emptyRef=g;big=0;return'none'}
-    if(a.n>maskN*.12){if(++big>=3){ref=g;big=0;msg('Bild hat sich stark verändert – neue Referenz gesetzt.')}else msg('Große Änderung im Bild (Hand oder Licht?) – warte …');return'big'}
+    const a=analyze(g,ref),minA=Math.max(20,maskN*.0005);
+    if(a.blob.length<minA){ref=g;if(!onBoard)emptyRef=g;big=0;return'none'}
+    if(a.n>maskN*.12){if(++big>=3){ref=g;if(!onBoard)emptyRef=g;big=0;msg('Bild hat sich stark verändert – neue Referenz gesetzt.')}else msg('Große Änderung im Bild (Hand oder Licht?) – warte …');return'big'}
     big=0;
     if(emptyRef&&onBoard){
-      const t=sens();let c=0;for(const k of a.blob)if(df(g,emptyRef,k)>t)c++;
+      const P=prep(g,emptyRef);let c=0;for(const k of a.blob)if(dv(P,emptyRef,k)>lastT)c++;
       if(c/a.blob.length<.35){ref=emptyRef=g;onBoard=0;lastTip=null;state='idle';msg('Pfeile gezogen erkannt – bereit für den nächsten Wurf.');dartsPulled();return'removed'}
     }
     const tp=tipOf(a.blob),[bx,by]=ap(Hib,tp[0],tp[1]),s=scoreAt(bx,by);
